@@ -65,12 +65,12 @@ SQL
 }
 
 insert_health() {
-  local ts="$1" comp="$2" status="$3"
+  local ts="$1" comp="$2" health_status="$3"
   local key esc_ts esc_comp esc_status
-  key=$(hash256 "${comp}|${status}|${ts}")
+  key=$(hash256 "${comp}|${health_status}|${ts}")
   esc_ts=$(sql_escape "$ts")
   esc_comp=$(sql_escape "$comp")
-  esc_status=$(sql_escape "$status")
+  esc_status=$(sql_escape "$health_status")
   sqlite3 "$DB_FILE" <<SQL
 INSERT OR IGNORE INTO health(ts,component,status,dedup_key)
 VALUES ('$esc_ts','$esc_comp','$esc_status','$key');

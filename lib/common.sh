@@ -100,8 +100,8 @@ sql_escape() {
 parse_target_xy() {
   local file="$1"
   local x y
-  x=$(awk -F'[: ]+' '/X:/{print $2; exit}' "$file" 2>/dev/null)
-  y=$(awk -F'[: ]+' '/Y:/{print $4; exit}' "$file" 2>/dev/null)
+  x=$(grep -Eo 'X:[[:space:]]*-?[0-9]+' "$file" 2>/dev/null | head -n1 | sed -E 's/X:[[:space:]]*//')
+  y=$(grep -Eo 'Y:[[:space:]]*-?[0-9]+' "$file" 2>/dev/null | head -n1 | sed -E 's/Y:[[:space:]]*//')
   if [[ -z "$x" || -z "$y" ]]; then
     return 1
   fi

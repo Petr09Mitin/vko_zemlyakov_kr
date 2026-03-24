@@ -106,7 +106,13 @@ while true; do
 
     if [[ -z "${target_type[$target_id]:-}" ]]; then
       speed=$(distance_m "${first_x[$target_id]}" "${first_y[$target_id]}" "$tx" "$ty")
+      if (( speed == 0 )); then
+        continue
+      fi
       target_type[$target_id]="$(classify_target_by_speed "$speed")"
+      if [[ "${target_type[$target_id]}" == "UNKNOWN" ]]; then
+        continue
+      fi
       if [[ "${target_type[$target_id]}" != "PLANE" && "${target_type[$target_id]}" != "CRUISE" ]]; then
         ignore_target[$target_id]=1
         continue

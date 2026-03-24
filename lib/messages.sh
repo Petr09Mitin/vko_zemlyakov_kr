@@ -12,7 +12,7 @@ send_message() {
 
   ts="$(date +%s%N)"
   nonce="${ts}_${RANDOM}"
-  raw="${type}\t${target_id}\t${x}\t${y}\t${text}"
+  raw="${type}"$'\t'"${target_id}"$'\t'"${x}"$'\t'"${y}"$'\t'"${text}"
   payload=$(printf '%s' "$raw" | base64 | tr -d '\n')
   sig=$(hash256 "${from}|${to}|${nonce}|${payload}|${MSG_SECRET}")
 
@@ -33,6 +33,7 @@ send_message() {
 parse_message_file() {
   local file="$1"
   local key value
+  [[ -f "$file" ]] || return 1
   MSG_FROM=""
   MSG_TO=""
   MSG_NONCE=""
@@ -47,7 +48,8 @@ parse_message_file() {
       payload) MSG_PAYLOAD="$value" ;;
       sig) MSG_SIG="$value" ;;
     esac
-  done < "$file"
+  done < "$file" || return 1
+  return 0
 }
 
 consume_messages() {
@@ -56,18 +58,16 @@ consume_messages() {
   local file expected decoded mtype target x y text
 
   shopt -s nullglob
-  for file in "$MSG_BUS_DIR"/*.msg; do
+  for file in "$MSG_BUS_DIR"/*_"$receiver"_*.msg; do
     [[ -f "$file" ]] || continue
-    parse_message_file "$file"
-
-    if [[ "$MSG_TO" != "$receiver" ]]; then
+    if ! parse_message_file "$file"; then
       continue
     fi
 
     expected=$(hash256 "${MSG_FROM}|${MSG_TO}|${MSG_NONCE}|${MSG_PAYLOAD}|${MSG_SECRET}")
     if [[ "$expected" != "$MSG_SIG" ]]; then
       "$callback_fn" "BAD_SIG" "$MSG_FROM" "$MSG_NONCE" "" "" "" "" "" "$file"
-      mv "$file" "$MSG_ARCHIVE_DIR/$(basename "$file").bad"
+      mv "$file" "$MSG_ARCHIVE_DIR/$(basename "$file").bad" 2>/dev/null || true
       continue
     fi
 
@@ -75,7 +75,7 @@ consume_messages() {
     IFS=$'\t' read -r mtype target x y text <<< "$decoded"
     "$callback_fn" "OK" "$MSG_FROM" "$MSG_NONCE" "$mtype" "$target" "$x" "$y" "$text" "$file"
 
-    mv "$file" "$MSG_ARCHIVE_DIR/$(basename "$file").done"
+    mv "$file" "$MSG_ARCHIVE_DIR/$(basename "$file").done" 2>/dev/null || true
   done
   shopt -u nullglob
 }

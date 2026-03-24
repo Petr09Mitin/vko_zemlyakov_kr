@@ -87,7 +87,14 @@ while true; do
 
     if [[ "${classified[$target_id]:-0}" -eq 0 ]]; then
       speed=$(distance_m "${first_x[$target_id]}" "${first_y[$target_id]}" "$tx" "$ty")
+      if (( speed == 0 )); then
+        # Ждем следующую отметку, чтобы была реальная скорость.
+        continue
+      fi
       target_type=$(classify_target_by_speed "$speed")
+      if [[ "$target_type" == "UNKNOWN" ]]; then
+        continue
+      fi
       if [[ "$target_type" == "BR" ]]; then
         if moving_to_point "${first_x[$target_id]}" "${first_y[$target_id]}" "$tx" "$ty" "$SPRO_X" "$SPRO_Y"; then
           send_event "DIRECTION_TO_SPRO" "$target_id" "$tx" "$ty" "Цель движется в направлении СПРО"
