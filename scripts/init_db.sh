@@ -6,7 +6,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/common.sh"
 # shellcheck source=lib/db.sh
 source "$ROOT_DIR/lib/db.sh"
 
-load_config
+require_kp_tools
 ensure_dirs
 db_init
 

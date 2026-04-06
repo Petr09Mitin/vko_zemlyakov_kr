@@ -15,6 +15,7 @@ COMPONENT="$1"
 
 load_config
 require_supported_env
+require_common_tools
 ensure_dirs
 ensure_single_instance "$COMPONENT"
 
@@ -33,7 +34,6 @@ RLS_SECTOR="$(cfg SECTOR_TENTHS)"
 declare -A first_x
 declare -A first_y
 declare -A detected_sent
-declare -A classified
 declare -A closed
 
 send_event() {
@@ -85,24 +85,20 @@ while true; do
       continue
     fi
 
-    if [[ "${classified[$target_id]:-0}" -eq 0 ]]; then
-      speed=$(distance_m "${first_x[$target_id]}" "${first_y[$target_id]}" "$tx" "$ty")
-      if (( speed == 0 )); then
-        # Ждем следующую отметку, чтобы была реальная скорость.
-        continue
-      fi
-      target_type=$(classify_target_by_speed "$speed")
-      if [[ "$target_type" == "UNKNOWN" ]]; then
-        continue
-      fi
-      if [[ "$target_type" == "BR" ]]; then
-        if moving_to_point "${first_x[$target_id]}" "${first_y[$target_id]}" "$tx" "$ty" "$SPRO_X" "$SPRO_Y"; then
-          send_event "DIRECTION_TO_SPRO" "$target_id" "$tx" "$ty" "Цель движется в направлении СПРО"
-        fi
-      fi
-      classified[$target_id]=1
-      closed[$target_id]=1
+    speed=$(distance_m "${first_x[$target_id]}" "${first_y[$target_id]}" "$tx" "$ty")
+    if (( speed == 0 )); then
+      continue
     fi
+    target_type=$(classify_target_by_speed "$speed")
+    if [[ "$target_type" == "UNKNOWN" ]]; then
+      continue
+    fi
+    if [[ "$target_type" == "BR" ]]; then
+      if moving_to_point "${first_x[$target_id]}" "${first_y[$target_id]}" "$tx" "$ty" "$SPRO_X" "$SPRO_Y"; then
+        send_event "DIRECTION_TO_SPRO" "$target_id" "$tx" "$ty" "Цель движется в направлении СПРО"
+      fi
+    fi
+    closed[$target_id]=1
   done < <(list_latest_targets)
 
   sleep "$POLL_INTERVAL"

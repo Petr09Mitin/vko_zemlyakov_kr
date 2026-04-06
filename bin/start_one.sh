@@ -9,7 +9,6 @@ if [[ $# -ne 1 ]]; then
   exit 1
 fi
 
-load_config
 require_supported_env
 ensure_dirs
 

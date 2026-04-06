@@ -18,7 +18,7 @@ if [[ ! -f "$pid_file" ]]; then
 fi
 
 pid=$(cat "$pid_file" 2>/dev/null || true)
-if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+if pid_alive "$pid"; then
   kill "$pid" 2>/dev/null || true
 fi
 rm -f "$pid_file"

@@ -4,7 +4,6 @@ set -euo pipefail
 # shellcheck source=lib/common.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/common.sh"
 
-load_config
 require_supported_env
 ensure_dirs
 "$ROOT_DIR/scripts/init_db.sh" >/dev/null

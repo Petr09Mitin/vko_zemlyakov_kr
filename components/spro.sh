@@ -10,6 +10,7 @@ COMPONENT="SPRO"
 
 load_config
 require_supported_env
+require_common_tools
 ensure_dirs
 ensure_single_instance "$COMPONENT"
 
@@ -24,8 +25,12 @@ declare -A target_type
 declare -A detected_sent
 declare -A ignore_target
 declare -A shot_pending
-declare -A shot_time
 declare -A shot_no
+declare -A shot_x
+declare -A shot_y
+declare -A shot_seen_after
+declare -A shot_seen_x
+declare -A shot_seen_y
 
 auto_reload_if_needed() {
   local now="$1"
@@ -73,6 +78,22 @@ while true; do
   while IFS='|' read -r target_id tx ty _file; do
     [[ -n "$target_id" ]] || continue
     present_now[$target_id]=1
+
+    if [[ "${shot_pending[$target_id]:-0}" -eq 1 ]]; then
+      if [[ "$tx" != "${shot_x[$target_id]:-}" || "$ty" != "${shot_y[$target_id]:-}" ]]; then
+        if [[ "${shot_seen_after[$target_id]:-0}" -eq 0 ]]; then
+          shot_seen_after[$target_id]=1
+          shot_seen_x[$target_id]="$tx"
+          shot_seen_y[$target_id]="$ty"
+        elif [[ "$tx" != "${shot_seen_x[$target_id]:-}" || "$ty" != "${shot_seen_y[$target_id]:-}" ]]; then
+          send_event "MISS" "$target_id" "0" "0" "Промах после пуска №${shot_no[$target_id]:-1}"
+          shot_pending[$target_id]=0
+          shot_seen_after[$target_id]=0
+        fi
+      fi
+      continue
+    fi
+
     [[ "${ignore_target[$target_id]:-0}" -eq 1 ]] && continue
 
     dist=$(distance_m "$SPRO_X" "$SPRO_Y" "$tx" "$ty")
@@ -106,10 +127,6 @@ while true; do
       fi
     fi
 
-    if [[ "${shot_pending[$target_id]:-0}" -eq 1 ]]; then
-      continue
-    fi
-
     if (( ammo <= 0 )); then
       if (( ammo_empty_reported == 0 )); then
         send_event "AMMO_EMPTY" "-" "0" "0" "Боекомплект закончился, только обнаружение"
@@ -125,23 +142,24 @@ while true; do
     send_event "SHOT" "$target_id" "$tx" "$ty" "Пуск противоракеты №${shot_no[$target_id]}"
     ammo=$(( ammo - 1 ))
     shot_pending[$target_id]=1
-    shot_time[$target_id]="$now"
+    shot_x[$target_id]="$tx"
+    shot_y[$target_id]="$ty"
+    shot_seen_after[$target_id]=0
+    shot_seen_x[$target_id]="$tx"
+    shot_seen_y[$target_id]="$ty"
   done < <(list_latest_targets)
 
   for target_id in "${!shot_pending[@]}"; do
     [[ "${shot_pending[$target_id]}" -eq 1 ]] || continue
 
     if [[ -z "${present_now[$target_id]:-}" ]]; then
-      send_event "DESTROYED" "$target_id" "0" "0" "Цель поражена"
+      send_event "DESTROYED" "$target_id" "0" "0" "Цель поражена после пуска №${shot_no[$target_id]:-1}"
       shot_pending[$target_id]=0
+      shot_seen_after[$target_id]=0
       ignore_target[$target_id]=1
       continue
     fi
 
-    if (( now - shot_time[$target_id] >= 2 )); then
-      send_event "MISS" "$target_id" "0" "0" "Промах"
-      shot_pending[$target_id]=0
-    fi
   done
 
   sleep "$POLL_INTERVAL"

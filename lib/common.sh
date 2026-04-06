@@ -28,6 +28,34 @@ require_supported_env() {
   fi
 }
 
+require_commands() {
+  local cmd
+  local missing=()
+  for cmd in "$@"; do
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+      missing+=("$cmd")
+    fi
+  done
+  if (( ${#missing[@]} > 0 )); then
+    echo "Missing required command(s): ${missing[*]}" >&2
+    exit 1
+  fi
+}
+
+require_common_tools() {
+  require_commands awk base64 date find mv sha256sum stat tail xxd
+}
+
+require_kp_tools() {
+  require_common_tools
+  require_commands sqlite3
+}
+
+pid_alive() {
+  local pid="$1"
+  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
+}
+
 ensure_dirs() {
   mkdir -p "$ROOT_DIR/logs" "$ROOT_DIR/db" "$ROOT_DIR/runtime/pids" "$ROOT_DIR/runtime/state" \
     "$ROOT_DIR/messages/bus" "$ROOT_DIR/messages/archive" "$ROOT_DIR/temp"
@@ -39,6 +67,16 @@ time_now() {
 
 epoch_now() {
   date +%s
+}
+
+file_mtime_epoch() {
+  local file="$1" m
+  m=$(stat -c %Y "$file" 2>/dev/null || true)
+  if [[ -z "$m" ]]; then
+    m=$(stat -f %m "$file" 2>/dev/null || true)
+  fi
+  [[ -n "$m" ]] || m=0
+  printf '%s\n' "$m"
 }
 
 rotate_log_if_needed() {
@@ -68,12 +106,11 @@ pid_file_for() {
 
 ensure_single_instance() {
   local component="$1"
-  local pid_file
+  local pid_file old_pid
   pid_file="$(pid_file_for "$component")"
   if [[ -f "$pid_file" ]]; then
-    local old_pid
     old_pid=$(cat "$pid_file" 2>/dev/null || true)
-    if [[ -n "$old_pid" ]] && kill -0 "$old_pid" 2>/dev/null; then
+    if pid_alive "$old_pid"; then
       echo "$component is already running (pid=$old_pid)" >&2
       exit 0
     fi
@@ -83,12 +120,7 @@ ensure_single_instance() {
 }
 
 hash256() {
-  local input="$1"
-  if command -v sha256sum >/dev/null 2>&1; then
-    printf '%s' "$input" | sha256sum | awk '{print $1}'
-  else
-    printf '%s' "$input" | shasum -a 256 | awk '{print $1}'
-  fi
+  printf '%s' "$1" | sha256sum | cut -d' ' -f1
 }
 
 sql_escape() {
@@ -99,9 +131,13 @@ sql_escape() {
 
 parse_target_xy() {
   local file="$1"
-  local x y
-  x=$(grep -Eo 'X:[[:space:]]*-?[0-9]+' "$file" 2>/dev/null | head -n1 | sed -E 's/X:[[:space:]]*//')
-  y=$(grep -Eo 'Y:[[:space:]]*-?[0-9]+' "$file" 2>/dev/null | head -n1 | sed -E 's/Y:[[:space:]]*//')
+  local line x y
+  [[ -f "$file" ]] || return 1
+  line=$(<"$file")
+  [[ "$line" =~ X:[[:space:]]*(-?[0-9]+) ]] || return 1
+  x="${BASH_REMATCH[1]}"
+  [[ "$line" =~ Y:[[:space:]]*(-?[0-9]+) ]] || return 1
+  y="${BASH_REMATCH[1]}"
   if [[ -z "$x" || -z "$y" ]]; then
     return 1
   fi
@@ -113,28 +149,27 @@ extract_target_id() {
   local name
   name="$(basename "$file")"
 
-  if [[ "$name" =~ ^[A-Za-z0-9]{7}$ ]]; then
+  if [[ "$name" =~ ^[0-9a-f]{6}[bsr]$ ]]; then
     echo "$name"
     return 0
   fi
 
-  # Поддержка формата, где ID зашит в hex-имя с чередованием байтов.
+  # Поддержка формата, где имя файла - hex, а ID зашит в нечетных байтах.
   if [[ "$name" =~ ^[0-9a-fA-F]{30,}$ ]]; then
-    local core="${name%??}"
-    local i hex_id=""
-    for ((i=2; i<=14; i+=2)); do
-      hex_id+="${core:$((i*2-2)):2}"
-    done
-    local decoded
-    decoded=$(printf '%s' "$hex_id" | xxd -r -p 2>/dev/null | tr -cd '[:alnum:]')
-    if [[ "$decoded" =~ ^[A-Za-z0-9]{7}$ ]]; then
-      echo "$decoded"
-      return 0
+    local raw i id=""
+    raw=$(printf '%s' "$name" | xxd -r -p 2>/dev/null || true)
+    if [[ -n "$raw" ]]; then
+      for ((i=1; i<14; i+=2)); do
+        id+="${raw:$i:1}"
+      done
+      if [[ "$id" =~ ^[0-9a-f]{6}[bsr]$ ]]; then
+        echo "$id"
+        return 0
+      fi
     fi
   fi
 
-  # Универсальный fallback.
-  echo "${name:0:7}"
+  return 1
 }
 
 distance_m() {
@@ -187,15 +222,21 @@ moving_to_point() {
 
 list_latest_targets() {
   local targets_dir="${GEN_TARGETS_DIR:-/tmp/GenTargets/Targets}"
+  local now stale_sec
   shopt -s nullglob
   declare -A best_file
   declare -A best_mtime
   local f id m x y
 
+  now="$(epoch_now)"
+  stale_sec="${TARGET_STALE_SEC:-3}"
+
   for f in "$targets_dir"/*; do
     [[ -f "$f" ]] || continue
-    id=$(extract_target_id "$f")
-    m=$(stat -c %Y "$f" 2>/dev/null || echo 0)
+    if ! id=$(extract_target_id "$f"); then
+      continue
+    fi
+    m=$(file_mtime_epoch "$f")
     if [[ -z "${best_mtime[$id]:-}" || "$m" -ge "${best_mtime[$id]}" ]]; then
       best_mtime[$id]="$m"
       best_file[$id]="$f"
@@ -203,6 +244,9 @@ list_latest_targets() {
   done
 
   for id in "${!best_file[@]}"; do
+    if (( now - best_mtime[$id] > stale_sec )); then
+      continue
+    fi
     if read -r x y < <(parse_target_xy "${best_file[$id]}"); then
       printf '%s|%s|%s|%s\n' "$id" "$x" "$y" "${best_file[$id]}"
     fi

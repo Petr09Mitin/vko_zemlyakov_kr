@@ -11,7 +11,7 @@ for c in "${components[@]}"; do
   pid_file="$ROOT_DIR/runtime/pids/${c}.pid"
   if [[ -f "$pid_file" ]]; then
     pid=$(cat "$pid_file" 2>/dev/null || true)
-    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+    if pid_alive "$pid"; then
       echo "$c: RUNNING (pid=$pid)"
       continue
     fi
