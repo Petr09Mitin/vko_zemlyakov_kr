@@ -30,16 +30,32 @@ RLS_Y="$(cfg Y)"
 RLS_RANGE_M="$(( $(cfg RANGE_KM) * 1000 ))"
 RLS_AZIMUTH="$(cfg AZIMUTH_TENTHS)"
 RLS_SECTOR="$(cfg SECTOR_TENTHS)"
+SPRO_RADIUS_M="$(( SPRO_RADIUS_KM * 1000 ))"
 
 declare -A first_x
 declare -A first_y
 declare -A detected_sent
 declare -A closed
+declare -A last_seen_epoch
+state_ttl_sec="${TARGET_STATE_TTL_SEC:-12}"
+
+cleanup_stale_targets() {
+  local now_epoch="$1" target_id last
+  for target_id in "${!last_seen_epoch[@]}"; do
+    last="${last_seen_epoch[$target_id]}"
+    if (( now_epoch - last > state_ttl_sec )); then
+      unset "last_seen_epoch[$target_id]"
+      unset "first_x[$target_id]"
+      unset "first_y[$target_id]"
+      unset "detected_sent[$target_id]"
+      unset "closed[$target_id]"
+    fi
+  done
+}
 
 send_event() {
   local event_type="$1" target_id="$2" x="$3" y="$4" text="$5"
   send_message "$COMPONENT" "KP" "$event_type" "$target_id" "$x" "$y" "$text"
-  log_local "$COMPONENT" "$text id:$target_id x:$x y:$y"
 }
 
 on_message() {
@@ -58,10 +74,12 @@ on_message() {
 log_local "$COMPONENT" "Запущен"
 
 while true; do
+  now_epoch="$(epoch_now)"
   consume_messages "$COMPONENT" on_message
 
   while IFS='|' read -r target_id tx ty _file; do
     [[ -n "$target_id" ]] || continue
+    last_seen_epoch[$target_id]="$now_epoch"
     [[ "${closed[$target_id]:-0}" -eq 1 ]] && continue
 
     dist=$(distance_m "$RLS_X" "$RLS_Y" "$tx" "$ty")
@@ -94,12 +112,14 @@ while true; do
       continue
     fi
     if [[ "$target_type" == "BR" ]]; then
-      if moving_to_point "${first_x[$target_id]}" "${first_y[$target_id]}" "$tx" "$ty" "$SPRO_X" "$SPRO_Y"; then
+      if trajectory_intersects_circle_forward_ray \
+        "${first_x[$target_id]}" "${first_y[$target_id]}" "$tx" "$ty" "$SPRO_X" "$SPRO_Y" "$SPRO_RADIUS_M"; then
         send_event "DIRECTION_TO_SPRO" "$target_id" "$tx" "$ty" "Цель движется в направлении СПРО"
       fi
     fi
     closed[$target_id]=1
   done < <(list_latest_targets)
 
+  cleanup_stale_targets "$now_epoch"
   sleep "$POLL_INTERVAL"
 done

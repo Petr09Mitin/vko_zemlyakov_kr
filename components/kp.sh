@@ -19,51 +19,77 @@ COMPONENT="KP"
 components=("RLS1" "RLS2" "RLS3" "SPRO" "ZRDN1" "ZRDN2" "ZRDN3")
 
 declare -A last_pong
+declare -A last_seen
 declare -A health_state
 declare -A seen_nonce
+declare -A known_component
 
 for c in "${components[@]}"; do
   last_pong[$c]=0
+  last_seen[$c]=0
   health_state[$c]="UNKNOWN"
+  known_component[$c]=1
 done
 
 main_log_file="$ROOT_DIR/logs/main.log"
 shot_retry_file="$ROOT_DIR/runtime/state/kp_shots.retry"
+shot_worker_pid_file="$ROOT_DIR/runtime/state/kp_shots_worker.pid"
 
 write_main_log() {
   local from="$1" text="$2" target_id="$3" x="$4" y="$5"
-  printf '%s %s %s id:%s x:%s y:%s\n' "$(time_now)" "$from" "$text" "${target_id:--}" "${x:--}" "${y:--}" >> "$main_log_file"
+  printf '%s %s %s id:%s x:%s y:%s\n' \
+    "$(time_now)" "$from" "$text" "${target_id:--}" "${x:--}" "${y:--}" >> "$main_log_file"
   rotate_log_if_needed "$main_log_file"
 }
 
 queue_shot_retry() {
   local ts="$1" comp="$2" target_id="$3" result="$4" shot_key="$5"
   printf '%s|%s|%s|%s|%s\n' "$ts" "$comp" "$target_id" "$result" "$shot_key" >> "$shot_retry_file"
+  start_shot_retry_worker
 }
 
-flush_shot_retry_queue() {
-  local tmp ts comp target_id result shot_key
-  [[ -s "$shot_retry_file" ]] || return 0
-
-  tmp="${shot_retry_file}.tmp"
-  : > "$tmp"
-
-  while IFS='|' read -r ts comp target_id result shot_key || [[ -n "${shot_key:-}" ]]; do
-    [[ -n "${shot_key:-}" ]] || continue
-    if ! insert_shot "$ts" "$comp" "$target_id" "$result" "$shot_key"; then
-      printf '%s|%s|%s|%s|%s\n' "$ts" "$comp" "$target_id" "$result" "$shot_key" >> "$tmp"
+start_shot_retry_worker() {
+  local worker_pid
+  if [[ -f "$shot_worker_pid_file" ]]; then
+    worker_pid=$(cat "$shot_worker_pid_file" 2>/dev/null || true)
+    if pid_alive "$worker_pid"; then
+      return 0
     fi
-  done < "$shot_retry_file"
+  fi
 
-  mv "$tmp" "$shot_retry_file"
+  (
+    local batch ts comp target_id result shot_key
+    while true; do
+      [[ -s "$shot_retry_file" ]] || break
+
+      batch="${shot_retry_file}.batch.$$"
+      if ! mv "$shot_retry_file" "$batch" 2>/dev/null; then
+        sleep 0.05
+        continue
+      fi
+      : > "$shot_retry_file"
+
+      while IFS='|' read -r ts comp target_id result shot_key || [[ -n "${shot_key:-}" ]]; do
+        [[ -n "${shot_key:-}" ]] || continue
+        if ! insert_shot "$ts" "$comp" "$target_id" "$result" "$shot_key"; then
+          printf '%s|%s|%s|%s|%s\n' "$ts" "$comp" "$target_id" "$result" "$shot_key" >> "$shot_retry_file"
+        fi
+      done < "$batch"
+
+      rm -f "$batch"
+    done
+    rm -f "$shot_worker_pid_file"
+  ) &
+  echo "$!" > "$shot_worker_pid_file"
 }
 
 kp_on_message() {
   local status="$1" from="$2" nonce="$3" mtype="$4" target_id="$5" x="$6" y="$7" text="$8" _file="$9"
-  local now_text now_epoch shot_key nonce_key
+  local now_text now_epoch shot_key nonce_key from_known
 
   now_text="$(time_now)"
   now_epoch="$(epoch_now)"
+  from_known=0
 
   if [[ "$status" == "BAD_SIG" ]]; then
     log_local "$COMPONENT" "НСД: неверная подпись от ${from} nonce=${nonce}"
@@ -79,36 +105,47 @@ kp_on_message() {
   fi
   seen_nonce[$nonce_key]="$now_epoch"
 
+  if [[ -n "${known_component[$from]:-}" ]]; then
+    from_known=1
+    last_seen[$from]="$now_epoch"
+  fi
+
   if [[ "$mtype" == "PONG" ]]; then
-    last_pong[$from]="$now_epoch"
-    if [[ "${health_state[$from]}" != "UP" ]]; then
-      health_state[$from]="UP"
-      write_main_log "$from" "работоспособность восстановлена" "-" "-" "-"
+    if (( from_known == 1 )); then
+      last_pong[$from]="$now_epoch"
+      if [[ "${health_state[$from]}" != "UP" ]]; then
+        health_state[$from]="UP"
+        write_main_log "$from" "работоспособность восстановлена" "-" "-" "-"
+      fi
     fi
     return
   fi
 
-  write_main_log "$from" "$text" "$target_id" "$x" "$y"
+  if (( from_known == 1 )) && [[ "${health_state[$from]}" != "UP" ]]; then
+    health_state[$from]="UP"
+    write_main_log "$from" "работоспособность восстановлена" "-" "-" "-"
+  fi
 
-  # Минимальная нагрузка на SQLite: обычные события храним в файловых логах.
+  write_main_log "$from" "$text" "$target_id" "$x" "$y"
 
   if [[ "$mtype" == "MISS" || "$mtype" == "DESTROYED" ]]; then
     shot_key=$(hash256 "${from}|${target_id}|${mtype}|${nonce}")
-    if ! insert_shot "$now_text" "$from" "$target_id" "$mtype" "$shot_key"; then
-      log_local "$COMPONENT" "SQLite busy/fail, queued shot event result:${mtype} id:${target_id} from:${from}"
-      queue_shot_retry "$now_text" "$from" "$target_id" "$mtype" "$shot_key"
-    fi
+    queue_shot_retry "$now_text" "$from" "$target_id" "$mtype" "$shot_key"
   fi
 }
 
 last_health_check=0
 last_nonce_gc=0
 NONCE_TTL_SEC=600
+HEALTH_TIMEOUT_SEC="${HEALTH_TIMEOUT_SEC:-$(( HEALTH_INTERVAL * 4 ))}"
+if (( HEALTH_TIMEOUT_SEC < HEALTH_INTERVAL * 2 )); then
+  HEALTH_TIMEOUT_SEC=$(( HEALTH_INTERVAL * 2 ))
+fi
 
 log_local "$COMPONENT" "Запущен"
+start_shot_retry_worker
 
 while true; do
-  flush_shot_retry_queue
   consume_messages "$COMPONENT" kp_on_message
 
   now_epoch="$(epoch_now)"
@@ -129,11 +166,11 @@ while true; do
   fi
 
   for c in "${components[@]}"; do
-    last="${last_pong[$c]}"
+    last="${last_seen[$c]}"
     if (( last == 0 )); then
       continue
     fi
-    if (( now_epoch - last > HEALTH_INTERVAL * 2 )); then
+    if (( now_epoch - last > HEALTH_TIMEOUT_SEC )); then
       if [[ "${health_state[$c]}" != "DOWN" ]]; then
         health_state[$c]="DOWN"
         write_main_log "$c" "потеря связи" "-" "-" "-"
